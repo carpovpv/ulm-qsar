@@ -4,6 +4,8 @@ gen/
 data/
 runs/
 
+gen_*
+
 results.csv
 model.tar
 standalone/lrp.pdf
