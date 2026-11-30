@@ -26,6 +26,9 @@ class UlmConfig:
     max_len: int = 256
     bucket_size : int = 128
 
+    initial_step: int = 0
+    resume_weights: str = ""
+
     # --- Transformer Architecture ---
     embedding_size: int = 64
     key_size: int = 64
@@ -40,7 +43,6 @@ class UlmConfig:
     epochs: int = 30
     warmup_steps: int = 16000
     lr_factor: float = 12.0
-    epochs_to_average: List[int] = field(default_factory=list)
 
     # --- Monitoring & Output ---
     output_dir: str = "gen"
@@ -59,8 +61,6 @@ class UlmConfig:
 
     def __post_init__(self):
         os.makedirs(self.output_dir, exist_ok=True)
-        if not self.epochs_to_average and self.epochs >= 5:
-            self.epochs_to_average = list(range(self.epochs - 4, self.epochs + 1))
 
 
 @dataclass

@@ -7,7 +7,7 @@ from tf_setup import init_tensorflow
 
 import tensorflow as tf
 
-cfg = UlmConfig()
+cfg = UlmConfig(initial_step=16030, lr_factor=5.0, resume_weights = "runs/canon_final.weights.h5")
 init_tensorflow(cfg)
 
 from tokenizer import CharSmilesTokenizer
@@ -21,7 +21,8 @@ from models.smi2smi import build_smi2smi_models
 from callbacks import (
     CanonicalizationMonitorCallback,
     CheckpointAveragerCallback,
-    GpuThermalGuardCallback
+    GpuThermalGuardCallback,
+    GracefulInterruptCallback
 )
 
 def main():
@@ -69,8 +70,13 @@ def main():
     )
     train_model.summary()
 
+    if cfg.resume_weights:
+        print(f"Loading existing weights for fine-tuning: {cfg.resume_weights}")
+        train_model.load_weights(cfg.resume_weights)
+
     callbacks = [
         tf.keras.callbacks.TerminateOnNaN(),
+        GracefulInterruptCallback(),
         CanonicalizationMonitorCallback(
             val_canon_smiles=val_canon_smiles,
             encoder_model=encoder_model,

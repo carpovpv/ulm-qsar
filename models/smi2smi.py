@@ -169,7 +169,7 @@ def build_smi2smi_models(
     train_logits = run_decoder(dec_in, enc_out)
     train_model = tf.keras.Model([src_in, dec_in], train_logits, name="smi2smi_transformer")
 
-    lr_schedule = NoamSchedule(warmup_steps=cfg.warmup_steps, lr_factor=cfg.lr_factor)
+    lr_schedule = NoamSchedule(warmup_steps=cfg.warmup_steps, lr_factor=cfg.lr_factor, initial_step=cfg.initial_step)
 
     train_model.compile(
         optimizer=tf.keras.optimizers.Adam(learning_rate=lr_schedule, beta_1=0.9, beta_2=0.98, epsilon=1e-9, clipnorm=1.0),

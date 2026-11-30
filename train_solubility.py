@@ -27,6 +27,8 @@ from models.smi2smi import build_smi2smi_models
 from qsar.cnn_head import QsarCNNConfig, build_smiles_cnn_extractor
 from qsar.qsar_model import QsarTaskSpec, build_transformer_cnn_qsar
 
+from callbacks import GpuThermalGuardCallback, GracefulInterruptCallback
+
 RDLogger.DisableLog("rdApp.*")
 
 
@@ -259,7 +261,7 @@ def main():
         train_items, tokenizer, y_mean, y_std, n_augmentations=10, max_len=cfg.max_len, seed=cfg.seed
     )
     val_pairs = augment_regression_split(
-        val_items, tokenizer, y_mean, y_std, n_augmentations=1, max_len=cfg.max_len, seed=cfg.seed
+        val_items, tokenizer, y_mean, y_std, n_augmentations=10, max_len=cfg.max_len, seed=cfg.seed
     )
 
     train_seq = QsarRegressionSequence(train_pairs, tokenizer, batch_size=cfg.batch_size, shuffle=True, seed=cfg.seed)
@@ -285,6 +287,8 @@ def main():
     # 4. Train with Best-Checkpoint Saving & LR Drop
     best_weights_path = os.path.join(cfg.output_dir, "solubility_best.weights.h5")
     callbacks = [
+       GracefulInterruptCallback(),
+       GpuThermalGuardCallback(cfg),
        LrStepCallback(drop_epoch=int(cfg.epochs * 0.7), low_lr=1e-5),
        tf.keras.callbacks.ModelCheckpoint( filepath=best_weights_path,
                                           monitor="val_loss",
@@ -294,7 +298,7 @@ def main():
 
     qsar_model.fit( train_seq,
                    validation_data=val_seq,
-                   epochs=200,
+                   epochs=1000,
                    callbacks=callbacks)
 
     # 5. Load best validation checkpoint & evaluate with 10x Test-Time Augmentation

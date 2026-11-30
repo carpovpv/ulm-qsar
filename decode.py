@@ -1,6 +1,6 @@
 from typing import List, Sequence, Tuple
 
-from tensorflow import tf
+import tensorflow as tf
 from tokenizer import BaseTokenizer 
 
 def greedy_canonicalize_batch(

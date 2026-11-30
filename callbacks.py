@@ -5,6 +5,8 @@ from typing import List, Sequence, Tuple
 import csv
 import numpy as np
 from rdkit import Chem
+from collections import deque
+from typing import Deque
 
 from config import UlmConfig
 import tensorflow as tf 
@@ -15,6 +17,42 @@ from pipelines.smi2smi import generate_random_smiles
 import subprocess
 import time
 from typing import Optional
+
+import signal
+
+from decode import greedy_canonicalize_batch
+
+class GracefulInterruptCallback(tf.keras.callbacks.Callback):
+    """Catches Ctrl+C (SIGINT) to stop training after the current batch and save weights."""
+
+    def __init__(self):
+        super().__init__()
+        self._interrupted = False
+        self._original_handler = None
+
+    def _signal_handler(self, signum, frame):
+        if not self._interrupted:
+            self._interrupted = True
+            
+            print("\n[Ctrl+C] Interrupt received! Stopping after current batch and saving weights...")
+            print("[Ctrl+C] Press Ctrl+C again to force-quit immediately.\n")
+            
+            if self.model is not None:
+                self.model.stop_training = True
+
+            # Restore original handler so a second Ctrl+C force-exits immediately
+            if self._original_handler is not None:
+                signal.signal(signal.SIGINT, self._original_handler)
+
+    def on_train_begin(self, logs=None):
+        self._interrupted = False
+        self._original_handler = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, self._signal_handler)
+
+    def on_train_end(self, logs=None):
+        # Always restore default Ctrl+C behavior once training exits
+        if self._original_handler is not None:
+            signal.signal(signal.SIGINT, self._original_handler)
 
 
 def get_max_gpu_temperature(gpu_ids: str = "0") -> Optional[int]:
@@ -179,30 +217,41 @@ class CanonicalizationMonitorCallback(tf.keras.callbacks.Callback):
                 valid_pct,
             ])
 
-class CheckpointAveragerCallback(tf.keras.callbacks.Callback):
-    """Saves checkpoints at specified epochs and averages weights at training end."""
 
-    def __init__(self, cfg: UlmConfig, encoder_model: tf.keras.Model):
+class CheckpointAveragerCallback(tf.keras.callbacks.Callback):
+    """Keeps a rolling window of the last `n_average` epochs and averages them on exit."""
+
+    def __init__(self, cfg: UlmConfig, encoder_model: tf.keras.Model, n_average: int = 5):
         super().__init__()
-        self.epochs_to_save = set(cfg.epochs_to_average)
-        self.weights_output_path = cfg.weights_output_path
-        self.encoder_output_path = cfg.encoder_output_path
-        self.output_dir = cfg.output_dir
+        self.cfg = cfg
+        self.n_average = max(1, int(n_average))
         self.encoder_model = encoder_model
-        self.saved_files: List[str] = []
+        # Rolling buffer holding the last `n_average` checkpoint file paths
+        self.recent_files: Deque[str] = deque(maxlen=self.n_average)
 
     def on_epoch_end(self, epoch, logs=None):
         epoch_num = epoch + 1
-        if epoch_num in self.epochs_to_save:
-            fname = os.path.join(self.output_dir, f"_ckpt_epoch_{epoch_num}.weights.h5")
-            self.model.save_weights(fname)
-            self.saved_files.append(fname)
-    
+        fname = os.path.join(self.cfg.output_dir, f"_ckpt_epoch_{epoch_num}.weights.h5")
+
+        # If buffer is full, remove the oldest checkpoint file before adding the new one
+        if len(self.recent_files) == self.n_average:
+            oldest_file = self.recent_files.popleft()
+            if os.path.exists(oldest_file):
+                os.remove(oldest_file)
+
+        self.model.save_weights(fname)
+        self.recent_files.append(fname)
+
     def on_train_end(self, logs=None):
-        if len(self.saved_files) > 1:
-            print(f"Averaging weights across {len(self.saved_files)} checkpoints...")
+        saved_list = list(self.recent_files)
+
+        if len(saved_list) > 1:
+            print(f"\nAveraging weights across the last {len(saved_list)} completed epochs:")
+            for f in saved_list:
+                print(f"  - {os.path.basename(f)}")
+
             all_weights = []
-            for f in self.saved_files:
+            for f in saved_list:
                 self.model.load_weights(f)
                 all_weights.append([w.copy() for w in self.model.get_weights()])
 
@@ -211,14 +260,18 @@ class CheckpointAveragerCallback(tf.keras.callbacks.Callback):
                 for weight_group in zip(*all_weights)
             ]
             self.model.set_weights(averaged_weights)
+        elif len(saved_list) == 1:
+            print(f"\nLoading single completed epoch checkpoint: {os.path.basename(saved_list)}")
+            self.model.load_weights(saved_list)
+        else:
+            print("\nNo full epoch completed before stop; saving current in-memory weights.")
 
-        self.model.save_weights(self.weights_output_path)
-        self.encoder_model.save_weights(self.encoder_output_path)
-        
-        print(f"Saved full model weights to:    {self.weights_output_path}")
-        print(f"Saved standalone encoder to:    {self.encoder_output_path}")
+        self.model.save_weights(self.cfg.weights_output_path)
+        self.encoder_model.save_weights(self.cfg.encoder_output_path)
+        print(f"Saved full model weights to: {self.cfg.weights_output_path}")
+        print(f"Saved standalone encoder to: {self.cfg.encoder_output_path}\n")
 
-        for f in self.saved_files:
+        for f in saved_list:
             if os.path.exists(f):
                 os.remove(f)
 
