@@ -176,7 +176,7 @@ class QsarRegressionSequence(tf.keras.utils.Sequence):
         smiles = [smi for smi, _ in batch]
         targets = np.array([val for _, val in batch], dtype=np.float32)
 
-        x = self.tokenizer.encode_batch(smiles, add_bos=False, add_eos=False)
+        x = self.tokenizer.encode_batch(smiles, add_bos=True, add_eos=True)
         # Pack [target_value, validity_mask=1.0] -> shape (batch_size, 2)
         y_packed = np.stack([targets, np.ones_like(targets)], axis=-1)
         return x, y_packed
@@ -187,17 +187,25 @@ class QsarRegressionSequence(tf.keras.utils.Sequence):
 
 
 class LrStepCallback(tf.keras.callbacks.Callback):
-    """Matches MessagerCallback in ulm-qsar: 1e-4 for first 70% epochs, then 1e-5."""
+    """Replicates MessagerCallback learning rate schedule:
+    - Linear warmup over the first `warmup_steps` (64) batches up to 1 / 64 (~0.0156)
+    - Inverse-step decay (1 / step) down to `min_lr` (1e-4)
+    """
 
-    def __init__(self, drop_epoch: int = 35, low_lr: float = 1e-5):
+    def __init__(self, warmup_steps: int = 64, min_lr: float = 1e-4, fixed_lr: bool = False):
         super().__init__()
-        self.drop_epoch = drop_epoch
-        self.low_lr = low_lr
+        self.steps = 0
+        self.warmup_steps = warmup_steps
+        self.min_lr = min_lr
+        self.fixed_lr = fixed_lr
 
-    def on_epoch_begin(self, epoch, logs=None):
-        if epoch == self.drop_epoch:
-            self.model.optimizer.learning_rate.assign(self.low_lr)
-            print(f"\n[LR Schedule] Dropped learning rate to {self.low_lr:.1e}\n")
+    def on_batch_begin(self, batch, logs=None):
+        self.steps += 1
+        if not self.fixed_lr:
+            lr = min(1.0, self.steps / self.warmup_steps) / max(self.steps, self.warmup_steps)
+            if lr < self.min_lr:
+                lr = self.min_lr
+            self.model.optimizer.learning_rate.assign(lr)
 
 
 # =============================================================================
@@ -309,7 +317,7 @@ def main():
     callbacks = [
        GracefulInterruptCallback(),
        GpuThermalGuardCallback(cfg),
-       LrStepCallback(drop_epoch=int(cfg.epochs * 0.7), low_lr=1e-6),
+       LrStepCallback(warmup_steps=64, min_lr=1e-4, fixed_lr=False),
        tf.keras.callbacks.ModelCheckpoint( filepath=best_weights_path,
                                           monitor="val_loss",
                                           save_best_only=True,
