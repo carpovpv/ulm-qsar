@@ -7,7 +7,7 @@ from tf_setup import init_tensorflow
 
 import tensorflow as tf
 
-cfg = UlmConfig(initial_step=16030, lr_factor=5.0, resume_weights = "runs/canon_final.weights.h5")
+cfg = UlmConfig(initial_step=860300, epochs = 15, lr_factor=5.0, resume_weights = "gen/canon_final.weights.h5")
 init_tensorflow(cfg)
 
 from tokenizer import CharSmilesTokenizer

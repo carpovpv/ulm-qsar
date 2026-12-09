@@ -1,7 +1,9 @@
 import csv
 import json
 import os
+import sys
 import random
+import time 
 from typing import List, Sequence, Tuple
 import numpy as np
 from rdkit import Chem, RDLogger
@@ -13,10 +15,11 @@ from tf_setup import init_tensorflow
 # 1. Initialize TensorFlow BEFORE importing models/pipelines
 cfg = UlmConfig(
     gpu_ids="1",
-    seed=657488,
+    seed=random.seed(time.time()),
     batch_size=32,
     epochs=50,
     output_dir="gen_solubility",
+    precision_policy="float32"
 )
 
 tf, _ = init_tensorflow(cfg)
@@ -30,6 +33,7 @@ from qsar.qsar_model import QsarTaskSpec, build_transformer_cnn_qsar
 from callbacks import GpuThermalGuardCallback, GracefulInterruptCallback
 
 RDLogger.DisableLog("rdApp.*")
+
 
 
 # =============================================================================
@@ -93,19 +97,31 @@ def load_solubility_csv(
     val_items = all_items[n_test : n_test + n_val]
     train_items = all_items[n_test + n_val :]
 
-    # Compute mean & std strictly on the training split
-    train_vals = np.array([v for _, v in train_items], dtype=np.float32)
-    y_mean = float(np.mean(train_vals))
-    y_std = float(np.std(train_vals)) or 1.0
+    y_min, y_max = None, None
+    if len(train_items):
 
-    return train_items, val_items, test_items, y_mean, y_std
+        # Compute mean & std strictly on the training split
+        train_vals = np.array([v for _, v in train_items], dtype=np.float32)
+
+        # min / max scaling 
+        y_min = np.min(train_vals)
+        y_max = np.max(train_vals)
+
+        # increase 10% 
+        add = 0.01 * (y_max - y_min)
+        y_max = y_max + add
+        y_min = y_min - add
+
+        print("Regression:", y_min, "to", y_max, "scaling... [0 - 1].");
+
+    return train_items, val_items, test_items, y_min, y_max
 
 
 def augment_regression_split(
     items: Sequence[Tuple[str, float]],
     tokenizer: BaseTokenizer,
-    y_mean: float,
-    y_std: float,
+    y_min: float,
+    y_max: float,
     n_augmentations: int = 10,
     max_len: int = 256,
     seed: int = 657488,
@@ -115,7 +131,8 @@ def augment_regression_split(
     augmented: List[Tuple[str, float]] = []
 
     for canon_smi, raw_y in items:
-        scaled_y = (raw_y - y_mean) / y_std
+        scaled_y = 0.9 + 0.8 * (raw_y - y_max) / (y_max - y_min)
+
         mol = Chem.MolFromSmiles(canon_smi)
         variants = generate_random_smiles(
             mol, n_augmentations=n_augmentations, isomeric=True, rng=rng
@@ -159,7 +176,7 @@ class QsarRegressionSequence(tf.keras.utils.Sequence):
         smiles = [smi for smi, _ in batch]
         targets = np.array([val for _, val in batch], dtype=np.float32)
 
-        x = self.tokenizer.encode_batch(smiles, add_bos=True, add_eos=True)
+        x = self.tokenizer.encode_batch(smiles, add_bos=False, add_eos=False)
         # Pack [target_value, validity_mask=1.0] -> shape (batch_size, 2)
         y_packed = np.stack([targets, np.ones_like(targets)], axis=-1)
         return x, y_packed
@@ -190,8 +207,8 @@ def evaluate_with_tta(
     model: tf.keras.Model,
     test_items: Sequence[Tuple[str, float]],
     tokenizer: BaseTokenizer,
-    y_mean: float,
-    y_std: float,
+    y_min: float,
+    y_max: float,
     n_tta: int = 10,
     max_len: int = 256,
     batch_size: int = 64,
@@ -210,9 +227,9 @@ def evaluate_with_tta(
         if not valid_vars:
             valid_vars = [canon_smi]
 
-        x_vars = tokenizer.encode_batch(valid_vars, add_bos=True, add_eos=True)
+        x_vars = tokenizer.encode_batch(valid_vars, add_bos=False, add_eos=False)
         preds_scaled = model.predict(x_vars, batch_size=batch_size, verbose=0).reshape(-1)
-        preds_unscaled = (preds_scaled * y_std) + y_mean
+        preds_unscaled = (preds_scaled - 0.9) / 0.8 * (y_max - y_min) + y_max
 
         y_true_raw.append(raw_y)
         y_pred_raw.append(float(np.mean(preds_unscaled)))
@@ -233,35 +250,38 @@ def evaluate_with_tta(
 # 4. MAIN TRAINING ENTRYPOINT
 # =============================================================================
 def main():
-    csv_path = "data/solubility.csv"
-    encoder_weights = "runs/canon_encoder.weights.h5"
+    csv_path_train = f"test/t{sys.argv[1]}.csv"
+    csv_path_test = f"test/p{sys.argv[1]}.csv"
+    p_file = f"test/r{sys.argv[1]}.txt"
+
+    encoder_weights = "_ckpt_epoch_6.weights.h5"
 
     tokenizer = CharSmilesTokenizer(cfg)
 
     # 1. Load & split solubility.csv
-    train_items, val_items, test_items, y_mean, y_std = load_solubility_csv(
-        csv_path=csv_path,
+    train_items, val_items, test_items, y_min, y_max = load_solubility_csv(
+        csv_path=csv_path_train,
         tokenizer=tokenizer,
         max_len=cfg.max_len,
         val_fraction=0.1,
-        test_fraction=0.1,
+        test_fraction=0.0,
         seed=cfg.seed,
     )
     print(
         f"Molecules -> Train: {len(train_items)} | Val: {len(val_items)} | Test: {len(test_items)} "
-        f"| Target Mean: {y_mean:.3f}, Std: {y_std:.3f}"
+        f"| Target Min: {y_min:.3f}, Max: {y_max:.3f}"
     )
 
     # Save target scaler stats for future inference
     with open(os.path.join(cfg.output_dir, "scaler.json"), "w", encoding="utf-8") as f:
-        json.dump({"y_mean": y_mean, "y_std": y_std}, f, indent=2)
+        json.dump({"y_min": y_min, "y_max": y_max}, f, indent=2)
 
     # 2. Augment training molecules (10x) & validation molecules (1x)
     train_pairs = augment_regression_split(
-        train_items, tokenizer, y_mean, y_std, n_augmentations=10, max_len=cfg.max_len, seed=cfg.seed
+        train_items, tokenizer, y_min, y_max, n_augmentations=10, max_len=cfg.max_len, seed=cfg.seed
     )
     val_pairs = augment_regression_split(
-        val_items, tokenizer, y_mean, y_std, n_augmentations=10, max_len=cfg.max_len, seed=cfg.seed
+        val_items, tokenizer, y_min, y_max, n_augmentations=10, max_len=cfg.max_len, seed=cfg.seed
     )
 
     train_seq = QsarRegressionSequence(train_pairs, tokenizer, batch_size=cfg.batch_size, shuffle=True, seed=cfg.seed)
@@ -272,7 +292,7 @@ def main():
     encoder_model.load_weights(encoder_weights)
 
     cnn_extractor = build_smiles_cnn_extractor(
-        QsarCNNConfig(input_dim=cfg.embedding_size, output_dim=256)
+        QsarCNNConfig(input_dim=cfg.embedding_size, output_dim=512)
     )
 
     qsar_model = build_transformer_cnn_qsar(
@@ -289,7 +309,7 @@ def main():
     callbacks = [
        GracefulInterruptCallback(),
        GpuThermalGuardCallback(cfg),
-       LrStepCallback(drop_epoch=int(cfg.epochs * 0.7), low_lr=1e-5),
+       LrStepCallback(drop_epoch=int(cfg.epochs * 0.7), low_lr=1e-6),
        tf.keras.callbacks.ModelCheckpoint( filepath=best_weights_path,
                                           monitor="val_loss",
                                           save_best_only=True,
@@ -298,16 +318,29 @@ def main():
 
     qsar_model.fit( train_seq,
                    validation_data=val_seq,
-                   epochs=1000,
+                   epochs=200,
                    callbacks=callbacks)
 
     # 5. Load best validation checkpoint & evaluate with 10x Test-Time Augmentation
     qsar_model.load_weights(best_weights_path)
-    rmse, r2, y_true, y_pred, y_std_pred = evaluate_with_tta( model=qsar_model,
+
+    _, _, test_items, _, _ = load_solubility_csv(
+        csv_path=csv_path_test,
+        tokenizer=tokenizer,
+        max_len=cfg.max_len,
+        val_fraction=0.0,
+        test_fraction=1.0,
+        seed=cfg.seed,
+    )
+    print(
+        f"Molecules -> Test: {len(test_items)} "
+    )
+
+    rmse, r2, y_true, y_pred, y_std_pred = evaluate_with_tta(model=qsar_model,
                                                              test_items=test_items,
                                                              tokenizer=tokenizer,
-                                                             y_mean=y_mean,
-                                                             y_std=y_std,
+                                                             y_min=y_min,
+                                                             y_max=y_max,
                                                              n_tta=10,
                                                              max_len=cfg.max_len,
                                                              seed=cfg.seed)
@@ -316,8 +349,11 @@ def main():
     print(f"Test Set Results (10x TTA) -> RMSE: {rmse:.4f} | R²: {r2:.4f}")
     print("=" * 55)
 
-    for (smi, _), t, p, s in list(zip(test_items, y_true, y_pred, y_std_pred))[:5]:
-        print(f"  {smi:<35} | True: {t:6.2f} | Pred: {p:6.2f} ± {s:.2f}")
+    with open(p_file, "w") as fp:
+        for (smi, _), t, p, s in list(zip(test_items, y_true, y_pred, y_std_pred)):
+            print(f"{t:6.2f}\t{p:6.2f}", file=fp)
+            print(f"  {smi:<35} | True: {t:6.2f} | Pred: {p:6.2f} ± {s:.2f}")
+
 
 if __name__ == "__main__":
     main()

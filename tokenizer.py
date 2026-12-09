@@ -67,7 +67,7 @@ class BaseTokenizer(ABC):
 
     def padded_length(self, raw_len: int) -> int:
         """Round `raw_len` up to the nearest multiple of `self.bucket_size`."""
-        return ((raw_len + self.bucket_size - 1) // self.bucket_size) * self.bucket_size
+        return ((raw_len + self.bucket_size - 1) // self.bucket_size) * self.bucket_size + 20
 
     def encode(self, smiles: str, add_bos: bool = True, add_eos: bool = True) -> List[int]:
         """Convert a single SMILES string into a list of integer token IDs."""

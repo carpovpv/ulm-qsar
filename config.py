@@ -10,7 +10,7 @@ class UlmConfig:
     # --- Hardware & Reproducibility ---
     gpu_ids: str = "1"
     seed: int = 42
-    precision_policy: str = "mixed_bfloat16"  #mixed_float16", "mixed_bfloat16", or "float32"
+    precision_policy: str = "float32"  #mixed_float16", "mixed_bfloat16", or "float32"
     memory_growth: bool = True
 
     max_gpu_temp: int = 80         # Pause if GPU reaches >= 80°C

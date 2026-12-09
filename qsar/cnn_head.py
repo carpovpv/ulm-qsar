@@ -18,36 +18,8 @@ class QsarCNNConfig:
         default_factory=lambda: [100, 200, 200, 200, 200, 100, 100, 100, 100, 100, 160, 160]
     )
     dropout_rate: float = 0.25
-    output_dim: int = 256       # Outputs a fixed (batch_size, 256) vector, in concordanse with yandex gpt 
+    output_dim: int = 512       # Outputs a fixed (batch_size, 256) vector, in concordanse with yandex gpt 
     highway_bias: float = -1.0  # Initializes transform gate toward carrying identity
-
-
-class SequenceMaskFromZeros(layers.Layer):
-    """Derives a 2D boolean mask `(batch, seq_len)` from `ZeroOutPadding` encoder outputs."""
-
-    def call(self, inputs):
-        # True where timestep has non-zero features, False at padded positions
-        return tf.reduce_any(tf.not_equal(inputs, 0.0), axis=-1)
-
-
-class MaskedGlobalMaxPooling1D(layers.Layer):
-    """GlobalMaxPooling1D that ignores padded timesteps (`mask == False`)."""
-
-    def call(self, inputs, mask=None):
-        # inputs: (batch, seq_len, channels), mask: (batch, seq_len)
-        if mask is None:
-            return tf.reduce_max(inputs, axis=1)
-
-        mask_expanded = mask[..., tf.newaxis]  # (batch, seq_len, 1)
-        # Use dtype.min instead of -inf to avoid float16 overflow or NaN gradients
-        neg_val = tf.constant(tf.as_dtype(inputs.dtype).min, dtype=inputs.dtype)
-        masked_inputs = tf.where(mask_expanded, inputs, neg_val)
-
-        pooled = tf.reduce_max(masked_inputs, axis=1)
-        # Guard against all-padded sequences returning dtype.min instead of 0.0
-        has_valid_tokens = tf.reduce_any(mask_expanded, axis=1)
-        return tf.where(has_valid_tokens, pooled, tf.zeros_like(pooled))
-
 
 class HighwayLayer(layers.Layer):
     """Gated Highway layer (Srivastava et al., 2015), https://arxiv.org/abs/1505.00387 """
@@ -87,16 +59,14 @@ def build_smiles_cnn_extractor(
     """Build a standalone, mask-aware Qsar-CNN + Highway feature extractor.
 
     Input:
-        encoder_seq: Tensor of shape `(batch_size, seq_len, input_dim)` with padded
-                     timesteps zeroed out by `ZeroOutPadding`.
+        encoder_seq: Tensor of shape `(batch_size, seq_len, input_dim)` ].
     Output:
         fixed_vec: Tensor of shape `(batch_size, cfg.output_dim)` in `float32`.
     """
     if len(cfg.kernel_sizes) != len(cfg.num_filters):
         raise ValueError("`kernel_sizes` and `num_filters` must have the same length.")
 
-    seq_in = layers.Input(shape=(None, cfg.input_dim), name="encoder_sequence")
-    valid_mask = SequenceMaskFromZeros(name="extract_valid_mask")(seq_in)
+    seq_in = layers.Input(shape=(None, cfg.input_dim), name="encoder_sequence")    
 
     # 1. Parallel 1D Convolutions (padding='same' preserves 1-to-1 timestep alignment)
     pooled_branches = []
@@ -104,14 +74,12 @@ def build_smiles_cnn_extractor(
         conv = layers.Conv1D(
             filters=n_filt,
             kernel_size=k_size,
-            padding="same",
+            padding="valid",
             kernel_initializer="he_normal",
             activation="relu",
             name=f"conv1d_k{k_size}",
         )(seq_in)
-        pooled = MaskedGlobalMaxPooling1D(name=f"masked_maxpool_k{k_size}")(
-            conv, mask=valid_mask
-        )
+        pooled = layers.GlobalMaxPooling1D(name=f"maxpool_k{k_size}")(conv)
         pooled_branches.append(pooled)
 
     # Concatenate -> (batch_size, 1620)
