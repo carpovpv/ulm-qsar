@@ -15,7 +15,7 @@ from tf_setup import init_tensorflow
 # 1. Initialize TensorFlow BEFORE importing models/pipelines
 cfg = UlmConfig(
     gpu_ids="1",
-    seed=random.seed(time.time()),
+    seed=int(time.time()),
     batch_size=32,
     epochs=50,
     output_dir="gen_solubility",
@@ -235,7 +235,7 @@ def evaluate_with_tta(
         if not valid_vars:
             valid_vars = [canon_smi]
 
-        x_vars = tokenizer.encode_batch(valid_vars, add_bos=False, add_eos=False)
+        x_vars = tokenizer.encode_batch(valid_vars, add_bos=True, add_eos=True)
         preds_scaled = model.predict(x_vars, batch_size=batch_size, verbose=0).reshape(-1)
         preds_unscaled = (preds_scaled - 0.9) / 0.8 * (y_max - y_min) + y_max
 
