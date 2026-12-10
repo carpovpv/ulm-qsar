@@ -75,7 +75,7 @@ def build_smiles_cnn_extractor(
             filters=n_filt,
             kernel_size=k_size,
             padding="valid",
-            kernel_initializer="he_normal",
+            kernel_initializer="normal",
             activation="relu",
             name=f"conv1d_k{k_size}",
         )(seq_in)

@@ -15,7 +15,7 @@ from tf_setup import init_tensorflow
 # 1. Initialize TensorFlow BEFORE importing models/pipelines
 cfg = UlmConfig(
     gpu_ids="1",
-    seed=int(time.time()),
+    seed=45, #int(time.time()),
     batch_size=32,
     epochs=50,
     output_dir="gen_solubility",
@@ -262,7 +262,7 @@ def main():
     csv_path_test = f"test/p{sys.argv[1]}.csv"
     p_file = f"test/r{sys.argv[1]}.txt"
 
-    encoder_weights = "_ckpt_epoch_6.weights.h5"
+    encoder_weights = "gen/canon_encoder.weights.h5"
 
     tokenizer = CharSmilesTokenizer(cfg)
 
@@ -271,7 +271,7 @@ def main():
         csv_path=csv_path_train,
         tokenizer=tokenizer,
         max_len=cfg.max_len,
-        val_fraction=0.1,
+        val_fraction=0.0,
         test_fraction=0.0,
         seed=cfg.seed,
     )
@@ -288,12 +288,17 @@ def main():
     train_pairs = augment_regression_split(
         train_items, tokenizer, y_min, y_max, n_augmentations=10, max_len=cfg.max_len, seed=cfg.seed
     )
-    val_pairs = augment_regression_split(
-        val_items, tokenizer, y_min, y_max, n_augmentations=10, max_len=cfg.max_len, seed=cfg.seed
-    )
+
+    #val_cnt = int(0.1 * len(train_pairs))
+    #val_pairs = train_pairs[ : val_cnt]
+    #train_pairs = train_pairs[ val_cnt : ]
+
+    #val_pairs = augment_regression_split(
+    #    val_items, tokenizer, y_min, y_max, n_augmentations=10, max_len=cfg.max_len, seed=cfg.seed
+    #)
 
     train_seq = QsarRegressionSequence(train_pairs, tokenizer, batch_size=cfg.batch_size, shuffle=True, seed=cfg.seed)
-    val_seq = QsarRegressionSequence(val_pairs, tokenizer, batch_size=cfg.batch_size, shuffle=False, seed=cfg.seed)
+    #val_seq = QsarRegressionSequence(val_pairs, tokenizer, batch_size=cfg.batch_size, shuffle=False, seed=cfg.seed)
 
     # 3. Build Transformer-CNN Regression Model
     _, encoder_model, _ = build_smi2smi_models(cfg, tokenizer)
@@ -319,18 +324,18 @@ def main():
        GpuThermalGuardCallback(cfg),
        LrStepCallback(warmup_steps=64, min_lr=1e-4, fixed_lr=False),
        tf.keras.callbacks.ModelCheckpoint( filepath=best_weights_path,
-                                          monitor="val_loss",
+                                          monitor="train_loss",
                                           save_best_only=True,
                                           save_weights_only=True,
                                           verbose=1)]
 
     qsar_model.fit( train_seq,
-                   validation_data=val_seq,
+                   #validation_data=val_seq,
                    epochs=200,
                    callbacks=callbacks)
 
     # 5. Load best validation checkpoint & evaluate with 10x Test-Time Augmentation
-    qsar_model.load_weights(best_weights_path)
+    #qsar_model.load_weights(best_weights_path)
 
     _, _, test_items, _, _ = load_solubility_csv(
         csv_path=csv_path_test,
